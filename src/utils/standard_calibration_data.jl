@@ -36,14 +36,37 @@ const AVAILABLE_COUNTRIES = ["AT", "BE", "BG", "CY", "CZ", "DE", "DK", "EE", "EL
     download_zenodo_calibration_object(country)
 
 `country` should be a 2-digit country code. See AVAILABLE_COUNTRIES for which countries are available.
+
+Downloaded files are cached in a local directory (override with the
+`BEFOREIT_ZENODO_CACHE` environment variable), so each country file is
+downloaded from Zenodo at most once. If a cached copy exists, it is
+loaded directly without network access.
 """
+function zenodo_cache_dir()
+    return get(
+        ENV, "BEFOREIT_ZENODO_CACHE",
+        joinpath(tempdir(), "BeforeIT_zenodo_cache"),
+    )
+end
+
 function download_zenodo_calibration_object(country)
     if !(country in AVAILABLE_COUNTRIES)
         error("Country $(country) is not in the list of available countries. See AVAILABLE_COUNTRIES.")
     end
-    url = ZENODO_REPOSITORY_URL * country * "_calibration_object.jld2"
-    tmp_path = tempname() * ".jld2"
-    Downloads.download(url, tmp_path)
-    co = load(tmp_path)["calibration_object"]
+
+    cache_dir = zenodo_cache_dir()
+    cache_path = joinpath(cache_dir, country * "_calibration_object.jld2")
+
+    if !isfile(cache_path)
+        mkpath(cache_dir)
+        url = ZENODO_REPOSITORY_URL * country * "_calibration_object.jld2"
+        # download to a temporary file and rename only on success, so that
+        # a partial download caused by a timeout never ends up in the cache
+        tmp_path = tempname(cache_dir) * ".jld2"
+        Downloads.download(url, tmp_path)
+        mv(tmp_path, cache_path; force = true)
+    end
+
+    co = load(cache_path)["calibration_object"]
     return co
 end
