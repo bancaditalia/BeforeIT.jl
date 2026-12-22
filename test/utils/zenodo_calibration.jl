@@ -2,7 +2,7 @@
 # Tests the integration between download_zenodo_calibration_object and get_params_and_initial_conditions
 
 import BeforeIT as Bit
-using Dates, Test
+using Dates, JLD2, Test
 
 @testset "Zenodo calibration integration" begin
     # Test that we can download and use AT calibration data
@@ -91,6 +91,32 @@ using Dates, Test
         # Test with a date that should be too early
         very_early_date = DateTime(1900, 01, 01)
         @test_throws Exception Bit.get_params_and_initial_conditions(at, very_early_date)
+    end
+
+    @testset "Download cache" begin
+        mktempdir() do cachedir
+            # seed the cache with a fake calibration object
+            expected = Dict("country" => "AT")
+            JLD2.save(
+                joinpath(cachedir, "AT_calibration_object.jld2"),
+                "calibration_object", expected,
+            )
+
+            # point BeforeIT at the seeded cache and load
+            old_cache = get(ENV, "BEFOREIT_ZENODO_CACHE", nothing)
+            ENV["BEFOREIT_ZENODO_CACHE"] = cachedir
+            try
+                # this must succeed without any network access
+                co = Bit.download_zenodo_calibration_object("AT")
+                @test co == expected
+            finally
+                if isnothing(old_cache)
+                    delete!(ENV, "BEFOREIT_ZENODO_CACHE")
+                else
+                    ENV["BEFOREIT_ZENODO_CACHE"] = old_cache
+                end
+            end
+        end
     end
 end
 

@@ -14,9 +14,11 @@ date2num(d::Dates.DateTime) = Dates.value(d - MATLAB_EPOCH) / (1000 * 60 * 60 * 
 const MATLAB_EPOCH = Dates.DateTime(-1, 12, 31)
 num2date(n::Number) = MATLAB_EPOCH + Dates.Millisecond(round(Int64, n * 1000 * 60 * 60 * 24))
 
-# Floor applied to sectoral productivities (alpha_s, kappa_s) so that inactive
-# sectors in small economies (e.g. Luxembourg) do not produce NaNs during model
+# Floor applied to sectoral productivities (alpha_s, beta_s, kappa_s) so that
+# inactive sectors in small economies (e.g. Luxembourg) do not produce NaNs during model
 # initialisation: BeforeIT computes K_i = Y_i / (kappa_s * omega), which is NaN when kappa_s = 0.
+# beta_s is additionally capped at 1 / MIN_PRODUCTIVITY to catch the Inf produced by
+# output without intermediate consumption.
 const MIN_PRODUCTIVITY = 1.0e-6
 
 """
@@ -436,6 +438,15 @@ function get_params_and_initial_conditions(
         sum(government_consumption) -
         interest_government_debt_quarterly / timescale -
         govt_deficit_term
+    # The model cannot track the household debt that a negative `sb_other`
+    # would need, so the benefits sum is floored at zero and the removed
+    # amount is added to other_net_transfers, keeping disposable income intact.
+    benefits_sum =
+        social_benefits + other_net_transfers - unemployment_benefits - pension_benefits
+    if benefits_sum < 0
+        other_net_transfers -= benefits_sum
+        benefits_sum = 0.0
+    end
     disposable_income =
         sum(wages) + mixed_income + property_income + social_benefits + other_net_transfers -
         household_social_contributions - household_income_tax - capital_taxes
@@ -474,10 +485,25 @@ function get_params_and_initial_conditions(
     replace!(kappa_s, NaN => 0.0)
     replace!(w_s, NaN => 0.0)
     replace!(beta_s, NaN => 0.0)
+    # Floor and cap the materials share: a zero-output sector (LU 2024Q1:
+    # sectors 03/10) yields zero and output without intermediate consumption
+    # (MT 2024Q1: sector 10) yields Inf; both break the Leontief arithmetic
+    # (infinite initial materials, NaN wages from Inf * 0). Mirror the
+    # alpha_s/kappa_s floor above, with a symmetric cap for the Inf case.
+    beta_s = clamp.(beta_s, MIN_PRODUCTIVITY, 1.0 / MIN_PRODUCTIVITY)
 
     # Floor zero-productivity sectors (see MIN_PRODUCTIVITY definition at top of file).
     alpha_s = max.(alpha_s, MIN_PRODUCTIVITY)
     kappa_s = max.(kappa_s, MIN_PRODUCTIVITY)
+    # Zero-output sectors host no real activity, but the scaling forces one
+    # placeholder firm into each. With beta_s = 1, its materials equal its
+    # output, so value added and marginal profit are exactly zero.
+    degenerate = vec(output) .== 0
+    beta_s[degenerate] .= 1.0
+    # Cap kappa_s as well, so that no placeholder firm carries unfunded
+    # capital K_i = Y_i / (omega * kappa_s). That capital would distort the
+    # loan shares and with them the size of the calibrated profit pool.
+    kappa_s[degenerate] .= 1.0 / MIN_PRODUCTIVITY
     tau_Y_s = taxes_products ./ output
     tau_K_s = taxes_production ./ output
     # Handle NaN for sectors with zero output
@@ -538,10 +564,14 @@ function get_params_and_initial_conditions(
         (r_bar .+ mu) .* firm_debt_quarterly .* L_s_alloc .+
         r_bar .* firm_cash_quarterly .* D_s_alloc
 
+    # The model floors bank-owner dividends at zero (max(0, Pi_k)), so the
+    # theta_DIV/tau_FIRM denominators must use the floored bank profit too.
+    bank_profit =
+        firm_interest_quarterly - r_bar * (firm_debt_quarterly - bank_equity_quarterly)
+    bank_profit = max(0.0, bank_profit)
     tau_FIRM =
         timescale * corporate_tax / (
-        sum(Bit.pos(profit_after_interest_s)) +
-            firm_interest_quarterly - r_bar * (firm_debt_quarterly - bank_equity_quarterly)
+        sum(Bit.pos(profit_after_interest_s)) + bank_profit
     )
     tau_VAT = taxes_products_household / sum(household_consumption)
     # tau_SIF is computed earlier (needed for the model_profit_s calculation above)
@@ -553,8 +583,7 @@ function get_params_and_initial_conditions(
     psi_H = (sum(capitalformation_dwellings) + sum(taxes_products_capitalformation_dwellings)) / disposable_income
     theta_DIV =
         timescale * (mixed_income + property_income) / (
-        sum(Bit.pos(profit_after_interest_s)) +
-            firm_interest_quarterly - r_bar * (firm_debt_quarterly - bank_equity_quarterly) -
+        sum(Bit.pos(profit_after_interest_s)) + bank_profit -
             timescale * corporate_tax
     )
     r_G = interest_government_debt_quarterly / government_debt_quarterly
@@ -722,8 +751,9 @@ function get_params_and_initial_conditions(
     L_I = firm_debt_quarterly
     w_UB = timescale * unemployment_benefits / unemployed
     sb_inact = timescale * pension_benefits / inactive
-    sb_other =
-        timescale * (social_benefits + other_net_transfers - unemployment_benefits - pension_benefits) /
+    # `sb_other` is nonnegative because it is derived from `benefits_sum`,
+    # which was floored at zero.
+    sb_other = timescale * benefits_sum /
         (sum(employees) + unemployed + inactive + sum(firms) + 1)
     D_H = household_cash_quarterly
     K_H = sum(dwellings)
