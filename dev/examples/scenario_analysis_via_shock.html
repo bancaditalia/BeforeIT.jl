@@ -26,57 +26,57 @@ data_vector_shocked = Bit.DataVector(model_vec_shocked);</code></pre><p>Compute 
 mean_gdp_shocked = mean(data_vector_shocked.real_gdp, dims = 2)
 sem_gdp_baseline = std(data_vector_baseline.real_gdp, dims = 2) / sqrt(n_sims)
 sem_gdp_shocked = std(data_vector_shocked.real_gdp, dims = 2) / sqrt(n_sims)</code></pre><pre class="documenter-example-output"><code class="nohighlight hljs ansi">17×1 Matrix{Float64}:
-   0.0
-  53.565127067029636
-  73.09338095466137
-  79.37289176010887
-  96.94952136601177
-  95.56502068162048
- 112.62973745936914
- 133.360143525555
- 137.32249070003041
- 166.20733503418984
- 184.8242277526862
- 192.3108314584257
- 200.35022755596344
- 201.3954604960981
- 208.0314176878443
- 226.2266482852969
- 245.46213415804772</code></pre><p>Compute the ratio of shocked to baseline GDP</p><pre><code class="language-julia hljs">gdp_ratio = mean_gdp_shocked ./ mean_gdp_baseline</code></pre><pre class="documenter-example-output"><code class="nohighlight hljs ansi">17×1 Matrix{Float64}:
+   1.8333689901882087e-12
+  55.53982853435878
+  80.8613108288922
+  94.58488545903278
+ 118.67159806188309
+ 112.47817572506098
+ 134.082573295224
+ 139.58218581618328
+ 149.2741812176245
+ 167.41327750957544
+ 178.24010819891302
+ 194.03794518574577
+ 200.70110417028974
+ 194.65526376942174
+ 201.30682196656363
+ 204.47931310573603
+ 224.03839937778727</code></pre><p>Compute the ratio of shocked to baseline GDP</p><pre><code class="language-julia hljs">gdp_ratio = mean_gdp_shocked ./ mean_gdp_baseline</code></pre><pre class="documenter-example-output"><code class="nohighlight hljs ansi">17×1 Matrix{Float64}:
  1.0
- 1.0006241351495018
- 1.0047278843849194
- 1.008377954756611
- 1.0079229022040757
- 1.0062387724697077
- 1.004108237718435
- 1.0057644341602106
- 1.0053903168394014
- 1.0034873365806851
- 1.001053640530225
- 1.0022880605224322
- 1.0025832208383991
- 1.0031637150970731
- 1.0014004367650449
- 0.9999277470858471
- 1.0005118307789993</code></pre><p>the standard error on a ratio of two variables is computed with the error propagation formula</p><pre><code class="language-julia hljs">sem_gdp_ratio = gdp_ratio .* ((sem_gdp_baseline ./ mean_gdp_baseline) .^ 2 .+ (sem_gdp_shocked ./ mean_gdp_shocked) .^ 2) .^ 0.5</code></pre><pre class="documenter-example-output"><code class="nohighlight hljs ansi">17×1 Matrix{Float64}:
- 0.0
- 0.0010918047107463119
- 0.001466526892135318
- 0.0016074860345902183
- 0.0018096188909447523
- 0.0018940754677326164
- 0.0021037713919920585
- 0.002489756021217699
- 0.0026133357222338006
- 0.003104278276756281
- 0.0034221915820118885
- 0.0036505085630456876
- 0.003942308781655407
- 0.004086473194765679
- 0.004235184467103127
- 0.004421920711104073
- 0.00455106074974145</code></pre><p>Finally, we can plot the impulse response curve</p><pre><code class="language-julia hljs">plot(
+ 0.9998317373390221
+ 1.005550564276026
+ 1.0073930263914677
+ 1.0085704455330906
+ 1.0029952214147297
+ 1.001919840723326
+ 0.9997650266013609
+ 0.9984920000478338
+ 0.9959930811022607
+ 0.99601988995791
+ 0.9951451733432581
+ 0.9958526935628589
+ 0.9963267155781469
+ 0.9964529567269551
+ 0.994505494013412
+ 0.9930670036527897</code></pre><p>the standard error on a ratio of two variables is computed with the error propagation formula</p><pre><code class="language-julia hljs">sem_gdp_ratio = gdp_ratio .* ((sem_gdp_baseline ./ mean_gdp_baseline) .^ 2 .+ (sem_gdp_shocked ./ mean_gdp_shocked) .^ 2) .^ 0.5</code></pre><pre class="documenter-example-output"><code class="nohighlight hljs ansi">17×1 Matrix{Float64}:
+ 3.580093467121083e-17
+ 0.0010372854345087942
+ 0.0015966468962576297
+ 0.0018361995145202044
+ 0.0021682963480016753
+ 0.0021928620305520855
+ 0.0025098232985006686
+ 0.0025755616927772853
+ 0.0028102361455132835
+ 0.00312500554677071
+ 0.003357263875782111
+ 0.003515517316021872
+ 0.003671363996455627
+ 0.003652137995864886
+ 0.0038865272125447273
+ 0.0038482650342473446
+ 0.0041970725926319405</code></pre><p>Finally, we can plot the impulse response curve</p><pre><code class="language-julia hljs">plot(
     1:(T + 1),
     gdp_ratio,
     ribbon = sem_gdp_ratio,
@@ -84,4 +84,4 @@ sem_gdp_shocked = std(data_vector_shocked.real_gdp, dims = 2) / sqrt(n_sims)</co
     label = &quot;&quot;,
     xlabel = &quot;quarters&quot;,
     ylabel = &quot;GDP change&quot;,
-)</code></pre><img src="scenario_analysis_via_shock-839b574f.svg" alt="Example block output"/><p>We can save the figure using: savefig(&quot;gdp_shock.png&quot;)</p></article><nav class="docs-footer"><a class="docs-footer-prevpage" href="basic_example.html">« Basics</a><a class="docs-footer-nextpage" href="basic_inheritance.html">Extending the model »</a><div class="flexbox-break"></div><p class="footer-message">Powered by <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> and the <a href="https://julialang.org/">Julia Programming Language</a>.</p></nav></div><div class="modal" id="documenter-settings"><div class="modal-background"></div><div class="modal-card"><header class="modal-card-head"><p class="modal-card-title">Settings</p><button class="delete"></button></header><section class="modal-card-body"><p><label class="label">Theme</label><div class="select"><select id="documenter-themepicker"><option value="auto">Automatic (OS)</option><option value="documenter-light">documenter-light</option><option value="documenter-dark">documenter-dark</option><option value="catppuccin-latte">catppuccin-latte</option><option value="catppuccin-frappe">catppuccin-frappe</option><option value="catppuccin-macchiato">catppuccin-macchiato</option><option value="catppuccin-mocha">catppuccin-mocha</option></select></div></p><hr/><p>This document was generated with <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> version 1.20.0 on <span class="colophon-date" title="Wednesday 11 November 2026 19:50">Wednesday 11 November 2026</span>. Using Julia version 1.10.13.</p></section><footer class="modal-card-foot"></footer></div></div></div></body></html>
+)</code></pre><img src="scenario_analysis_via_shock-e79a8e9b.svg" alt="Example block output"/><p>We can save the figure using: savefig(&quot;gdp_shock.png&quot;)</p></article><nav class="docs-footer"><a class="docs-footer-prevpage" href="basic_example.html">« Basics</a><a class="docs-footer-nextpage" href="basic_inheritance.html">Extending the model »</a><div class="flexbox-break"></div><p class="footer-message">Powered by <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> and the <a href="https://julialang.org/">Julia Programming Language</a>.</p></nav></div><div class="modal" id="documenter-settings"><div class="modal-background"></div><div class="modal-card"><header class="modal-card-head"><p class="modal-card-title">Settings</p><button class="delete"></button></header><section class="modal-card-body"><p><label class="label">Theme</label><div class="select"><select id="documenter-themepicker"><option value="auto">Automatic (OS)</option><option value="documenter-light">documenter-light</option><option value="documenter-dark">documenter-dark</option><option value="catppuccin-latte">catppuccin-latte</option><option value="catppuccin-frappe">catppuccin-frappe</option><option value="catppuccin-macchiato">catppuccin-macchiato</option><option value="catppuccin-mocha">catppuccin-mocha</option></select></div></p><hr/><p>This document was generated with <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> version 1.20.0 on <span class="colophon-date" title="Tuesday 22 December 2026 16:06">Tuesday 22 December 2026</span>. Using Julia version 1.10.14.</p></section><footer class="modal-card-foot"></footer></div></div></div></body></html>
