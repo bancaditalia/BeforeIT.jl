@@ -19,6 +19,20 @@ function _flatten_struct!(v::Vector{<:AbstractFloat}, obj)
     return
 end
 
+function _copy_to_field!(field_val::AbstractArray{T}, arr::AbstractVector, start::Int) where {T <: Integer}
+    @inbounds for i in eachindex(field_val)
+        field_val[i] = round(T, Float64(arr[start + i - 1]))
+    end
+    return
+end
+
+function _copy_to_field!(field_val::AbstractArray{T}, arr::AbstractVector, start::Int) where {T <: AbstractFloat}
+    @inbounds for i in eachindex(field_val)
+        field_val[i] = T(arr[start + i - 1])
+    end
+    return
+end
+
 function _unflatten_struct!(obj, arr::AbstractVector{<:AbstractFloat}, pos_ref::Ref{Int})
     for fname in fieldnames(typeof(obj))
         # Skip fields that are not part of the differentiable state
@@ -41,35 +55,9 @@ function _unflatten_struct!(obj, arr::AbstractVector{<:AbstractFloat}, pos_ref::
 
             pos_ref[] += 1
 
-        elseif FieldType <: AbstractVector{<:Number}
-            # Extract vector slice
+        elseif FieldType <: AbstractArray{<:Number}
             len = length(field_val)
-            chunk = @view arr[pos_ref[]:(pos_ref[] + len - 1)]
-
-            ElType = eltype(field_val)
-
-            if ElType <: Integer
-                field_val .= round.(ElType, Float64.(chunk)) # Broadcast round for integers
-            else
-                field_val .= ElType.(chunk)      # Broadcast conversion for floats
-            end
-
-            pos_ref[] += len
-
-        elseif FieldType <: AbstractMatrix{<:Number}
-            # Extract vector slice
-            len = length(field_val)
-            s = size(field_val)
-            chunk = @view arr[pos_ref[]:(pos_ref[] + len - 1)]
-
-            ElType = eltype(field_val)
-
-            if ElType <: Integer
-                field_val .= round.(ElType, reshape(Float64.(chunk), s...)) # Broadcast round for integers
-            else
-                field_val .= reshape(ElType.(chunk), s...)      # Broadcast conversion for floats
-            end
-
+            _copy_to_field!(field_val, arr, pos_ref[])
             pos_ref[] += len
         end
     end

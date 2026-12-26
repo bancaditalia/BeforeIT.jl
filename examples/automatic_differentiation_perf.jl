@@ -1,5 +1,5 @@
 # Time the gradient of a one-step GDP objective with respect to the first n entries of the
-# model array, using Mooncake (reverse mode) and central finite differences.
+# model state, using Enzyme (reverse mode) and central finite differences.
 #
 # By default the script plots the saved results in `data/autodiff_performance.csv`. With
 # `--run` it first re-runs all or some of the benchmarks and replaces their saved results:
@@ -8,10 +8,9 @@
 #   julia --project=<env> examples/automatic_differentiation_perf.jl --run
 #   julia --project=<env> examples/automatic_differentiation_perf.jl --run auto float128
 #
-# The benchmarks are `auto` (Mooncake gradient, Float64), `float64` and `float128` (central
-# finite differences in that precision). BeforeIT fixes its floating-point type when it is
-# loaded, so each precision runs in its own Julia process. The saved results were obtained
-# on Austria 2010Q1 with BeforeIT 0.6.0, Mooncake 0.5.63 and Julia 1.13.1.
+# The benchmarks are `auto` (Enzyme reverse-mode gradient, Float64), `float64` and `float128`
+# (central finite differences in that precision). BeforeIT fixes its floating-point type when
+# it is loaded, so each precision runs in its own Julia process.
 
 using CSV
 using DataFrames
@@ -44,7 +43,9 @@ if WORKER_BENCHMARKS !== nothing
     using Preferences
     set_preferences!("BeforeIT", "typeFloat" => FLOAT_TYPE_NAME; force = true)
     import BeforeIT as Bit
-    import Mooncake
+    if "auto" in WORKER_BENCHMARKS
+        import Enzyme
+    end
 
     const FloatType = Bit.typeFloat
 
@@ -59,24 +60,21 @@ if WORKER_BENCHMARKS !== nothing
             m.prop.tau_EXPORT * m.rotw.C_l / Bit.zero_to_one(m.rotw.P_l)
     end
 
-    function step_and_reduce(model_arr, gdpinit0, start_model)
-        m = Bit.array_to_model(model_arr, start_model)
+    function step_and_reduce(m::Bit.AbstractModel, gdpinit0)
         gdpinit = gdp(m)
         Bit.step!(m, 1)
         return 100 * (gdp(m) - gdpinit) / gdpinit - (100 * (gdpinit - gdpinit0) / gdpinit0)^2
+    end
+
+    function step_and_reduce(model_arr::AbstractVector, gdpinit0, start_model)
+        m = Bit.array_to_model(model_arr, start_model)
+        return step_and_reduce(m, gdpinit0)
     end
 
     Random.seed!(42)
     const model = Bit.Model(Bit.AUSTRIA2010Q1.parameters, Bit.AUSTRIA2010Q1.initial_conditions)
     const gdpinit0 = gdp(model)
     const model_arr = Bit.model_to_array(model)
-
-    # The objective as a function of the first n entries of the model array.
-    function step_and_reduce_head(head)
-        x = copy(model_arr)
-        copyto!(x, head)
-        return step_and_reduce(x, gdpinit0, model)
-    end
 
     function numerical_gradient(n)
         step_base = eps(FloatType)^(1 / 3)
@@ -106,21 +104,34 @@ if WORKER_BENCHMARKS !== nothing
         prepare_seconds = Union{Float64, Missing}[]
     )
 
-    # Automatic gradient. `prepare_gradient_cache` builds Mooncake's rule and buffers once per
-    # input size; the first call also compiles the rule through `step!`, which takes minutes.
-    # The cache must be built before seeding: building it runs the objective once, which
-    # consumes random numbers.
+    # Automatic gradient with Enzyme. Enzyme differentiates `step_and_reduce` directly on the
+    # mutable `Model` struct (no `array_to_model` inside AD) and compiles once for all `n`,
+    # returning all parameter derivatives in a single reverse pass.
     if "auto" in WORKER_BENCHMARKS
-        for n in ns
-            head = model_arr[1:n]
-            t_prepare = @elapsed cache = Mooncake.prepare_gradient_cache(step_and_reduce_head, head)
+        dm = Enzyme.make_zero(model)
+        m_warmup = deepcopy(model)
+        Random.seed!(42)
+        t_compile = @elapsed Enzyme.autodiff(
+            Enzyme.ReverseWithPrimal, step_and_reduce, Enzyme.Active,
+            Enzyme.Duplicated(m_warmup, dm), Enzyme.Const(gdpinit0)
+        )
+        for (idx, n) in enumerate(ns)
+            t_prepare = idx == 1 ? t_compile : 0.0
             ts = map(1:5) do _
                 Random.seed!(42)
-                @elapsed Mooncake.value_and_gradient!!(cache, step_and_reduce_head, head)
+                @elapsed begin
+                    m = deepcopy(model)
+                    Enzyme.make_zero!(dm)
+                    Enzyme.autodiff(
+                        Enzyme.ReverseWithPrimal, step_and_reduce, Enzyme.Active,
+                        Enzyme.Duplicated(m, dm), Enzyme.Const(gdpinit0)
+                    )
+                    @view Bit.model_to_array(dm)[1:n]
+                end
             end
             t = sort(ts)[3]
             @printf(
-                "automatic  n=%-6d gradient %.3f s (median of 5), cache preparation %.1f s\n",
+                "automatic  n=%-6d gradient %.3f s (median of 5), compile %.1f s\n",
                 n, t, t_prepare
             )
             push!(measured, ("automatic", FLOAT_TYPE_NAME, n, t, t_prepare))

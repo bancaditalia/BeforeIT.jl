@@ -7,7 +7,7 @@ and retail market operations for each good. Finally, it updates the aggregate va
 
 This function updates the model in-place and does not return any value.
 """
-function search_and_matching!(model::AbstractModel; parallel = false)
+Base.@constprop :aggressive function search_and_matching!(model::AbstractModel; parallel = false)
 
     w_act, w_inact, firms, gov = model.w_act, model.w_inact, model.firms, model.gov
     banks, rotw, agg, prop = model.banks, model.rotw, model.agg, model.prop
@@ -23,39 +23,66 @@ function search_and_matching!(model::AbstractModel; parallel = false)
         firms, rotw, prop, agg, w_act, w_inact, gov, banks
     )
 
-    # Create a shared lock for multithreading
-    RETAIL_LOCK = ReentrantLock()
-
-    # Loop over all goods (internal and foreign)
-    function perform_market!(g, RETAIL_LOCK)
-        # retrieve all indices with good g
-        F_g = findall(x -> x == g, G_f)
-        S_fg = copy(S_f)
-        S_fg_ = copy(S_f_)
-
-        perform_firms_market!(
-            g, firms, a_sg, b_CF_g, P_f, S_f, S_f_, I_i_g, DM_i_g,
-            P_bar_i_g, P_CF_i_g, F_g, S_fg, S_fg_, G_f
-        )
-
-        return perform_retail_market!(
-            g, agg, gov, rotw, I, H, L, J, C_d_h, I_d_h,
-            b_HH_g, b_CFH_g, c_E_g, c_G_g, Q_d_i_g, Q_d_m_g,
-            C_h, I_h, C_j_g, C_l_g, P_bar_h_g, P_bar_CF_h_g,
-            P_j_g, P_l_g, S_fg, S_fg_, F_g, P_f, S_f, G_f,
-            RETAIL_LOCK, parallel
-        )
-    end
-
     G = size(prop.b_HH_g, 1) # number of goods
-    @maybe_threads parallel for g in 1:G
-        perform_market!(g, RETAIL_LOCK)
+    if parallel
+        RETAIL_LOCK = ReentrantLock()
+        Threads.@sync for g in 1:G
+            Threads.@spawn _perform_market!(
+                g, agg, gov, rotw, firms, I, H, L, J,
+                a_sg, b_CF_g, P_f, S_f, S_f_, G_f,
+                I_i_g, DM_i_g, P_bar_i_g, P_CF_i_g,
+                C_d_h, I_d_h, b_HH_g, b_CFH_g, c_E_g, c_G_g,
+                Q_d_i_g, Q_d_m_g, C_h, I_h, C_j_g, C_l_g,
+                P_bar_h_g, P_bar_CF_h_g, P_j_g, P_l_g,
+                RETAIL_LOCK, Val(true),
+            )
+        end
+    else
+        for g in 1:G
+            _perform_market!(
+                g, agg, gov, rotw, firms, I, H, L, J,
+                a_sg, b_CF_g, P_f, S_f, S_f_, G_f,
+                I_i_g, DM_i_g, P_bar_i_g, P_CF_i_g,
+                C_d_h, I_d_h, b_HH_g, b_CFH_g, c_E_g, c_G_g,
+                Q_d_i_g, Q_d_m_g, C_h, I_h, C_j_g, C_l_g,
+                P_bar_h_g, P_bar_CF_h_g, P_j_g, P_l_g,
+                nothing, Val(false),
+            )
+        end
     end
 
     return update_aggregate_variables!(
         agg, w_act, w_inact, firms, banks, gov, rotw, P_CF_i_g, I_i_g,
         P_bar_i_g, DM_i_g, C_h, I_h, Q_d_i_g, Q_d_m_g, C_j_g,
         C_l_g, P_bar_h_g, P_bar_CF_h_g, P_j_g, P_l_g,
+    )
+end
+
+function _perform_market!(
+        g, agg, gov, rotw, firms, I, H, L, J,
+        a_sg, b_CF_g, P_f, S_f, S_f_, G_f,
+        I_i_g, DM_i_g, P_bar_i_g, P_CF_i_g,
+        C_d_h, I_d_h, b_HH_g, b_CFH_g, c_E_g, c_G_g,
+        Q_d_i_g, Q_d_m_g, C_h, I_h, C_j_g, C_l_g,
+        P_bar_h_g, P_bar_CF_h_g, P_j_g, P_l_g,
+        RETAIL_LOCK, parallel::Val,
+    )
+    # retrieve all indices with good g
+    F_g = findall(x -> x == g, G_f)
+    S_fg = copy(S_f)
+    S_fg_ = copy(S_f_)
+
+    perform_firms_market!(
+        g, firms, a_sg, b_CF_g, P_f, S_f, S_f_, I_i_g, DM_i_g,
+        P_bar_i_g, P_CF_i_g, F_g, S_fg, S_fg_, G_f
+    )
+
+    return perform_retail_market!(
+        g, agg, gov, rotw, I, H, L, J, C_d_h, I_d_h,
+        b_HH_g, b_CFH_g, c_E_g, c_G_g, Q_d_i_g, Q_d_m_g,
+        C_h, I_h, C_j_g, C_l_g, P_bar_h_g, P_bar_CF_h_g,
+        P_j_g, P_l_g, S_fg, S_fg_, F_g, P_f, S_f, G_f,
+        RETAIL_LOCK, parallel
     )
 end
 
@@ -194,10 +221,98 @@ function initialize_variables_firms_market(firms, rotw, prop)
     return a_sg, b_CF_g, P_f, S_f, S_f_, G_f, I_i_g, DM_i_g, P_bar_i_g, P_CF_i_g
 end
 
+@inline _buf(v::Vector) = @static VERSION >= v"1.11" ? v.ref.mem : v
+
+function _firms_market_exchange!(DM_d_ig, DM_nominal_ig, S_fg, P_f, F_g, I_g, F_g_active, n_I)
+    @inbounds for idx in 1:n_I
+        i = I_g[idx]
+        # select a random firm according to the probabilities
+        e = rand(F_g_active)
+        f = F_g[e]
+
+        # selected firm has sufficient stock
+        if S_fg[f] > DM_d_ig[i]
+            S_fg[f] -= DM_d_ig[i]
+            DM_nominal_ig[i] += DM_d_ig[i] * P_f[f]
+            DM_d_ig[i] = 0.0
+        else
+            DM_d_ig[i] -= S_fg[f]
+            DM_nominal_ig[i] += S_fg[f] * P_f[f]
+            S_fg[f] = 0.0
+            F_g_active[e] = 0.0
+            iszero(F_g_active) && break
+        end
+    end
+    return nothing
+end
+
+function _firms_market_spare_exchange!(DM_d_ig_, S_fg, S_fg_, F_g_, I_g, F_g_active, n_I)
+    @inbounds for idx in 1:n_I
+        i = I_g[idx]
+        e = rand(F_g_active)
+        f = F_g_[e]
+
+        if S_fg_[f] > DM_d_ig_[i]
+            S_fg[f] -= DM_d_ig_[i]
+            S_fg_[f] -= DM_d_ig_[i]
+            DM_d_ig_[i] = 0.0
+        else
+            DM_d_ig_[i] -= S_fg_[f]
+            S_fg[f] -= S_fg_[f]
+            S_fg_[f] = 0.0
+            F_g_active[e] = 0.0
+            iszero(F_g_active) && break
+        end
+    end
+    return nothing
+end
+
+function _retail_market_exchange!(C_d_hg, C_real_hg, S_fg, P_f, F_g, H_g, F_g_active, n_H)
+    @inbounds for idx in 1:n_H
+        h = H_g[idx]
+        e = rand(F_g_active)
+        f = F_g[e]
+
+        if S_fg[f] > C_d_hg[h] / P_f[f]
+            S_fg[f] -= C_d_hg[h] / P_f[f]
+            C_real_hg[h] += C_d_hg[h] / P_f[f]
+            C_d_hg[h] = 0.0
+        else
+            C_d_hg[h] -= S_fg[f] * P_f[f]
+            C_real_hg[h] += S_fg[f]
+            S_fg[f] = 0.0
+            F_g_active[e] = 0.0
+            iszero(F_g_active) && break
+        end
+    end
+    return nothing
+end
+
+function _retail_market_spare_exchange!(C_d_hg_, S_fg, S_fg_, P_f, F_g_, H_g, F_g_active, n_H)
+    @inbounds for idx in 1:n_H
+        h = H_g[idx]
+        e = rand(F_g_active)
+        f = F_g_[e]
+
+        if S_fg_[f] > C_d_hg_[h] / P_f[f]
+            S_fg[f] -= C_d_hg_[h] / P_f[f]
+            S_fg_[f] -= C_d_hg_[h] / P_f[f]
+            C_d_hg_[h] = 0.0
+        else
+            C_d_hg_[h] -= S_fg_[f] * P_f[f]
+            S_fg[f] -= S_fg_[f]
+            S_fg_[f] = 0.0
+            F_g_active[e] = 0.0
+            iszero(F_g_active) && break
+        end
+    end
+    return nothing
+end
+
 """
 Perform the firms market exchange process
 """
-function perform_firms_market!(
+@noinline function perform_firms_market!(
         g, firms, a_sg, b_CF_g, P_f, S_f, S_f_, I_i_g, DM_i_g, P_bar_i_g, P_CF_i_g,
         F_g, S_fg, S_fg_, G_f,
     )
@@ -223,24 +338,10 @@ function perform_firms_market!(
 
         # select buyers at random
         fshuffle!(I_g)
-        for i in I_g
-            # select a random firm according to the probabilities
-            e = rand(F_g_active)
-            f = F_g[e]
-
-            # selected firm has sufficient stock
-            if S_fg[f] > DM_d_ig[i]
-                S_fg[f] -= DM_d_ig[i]
-                DM_nominal_ig[i] += DM_d_ig[i] * P_f[f]
-                DM_d_ig[i] = 0.0
-            else
-                DM_d_ig[i] -= S_fg[f]
-                DM_nominal_ig[i] += S_fg[f] * P_f[f]
-                S_fg[f] = 0.0
-                F_g_active[e] = 0.0
-                iszero(F_g_active) && break
-            end
-        end
+        _firms_market_exchange!(
+            _buf(DM_d_ig), _buf(DM_nominal_ig), _buf(S_fg), _buf(P_f), _buf(F_g), _buf(I_g),
+            F_g_active, length(I_g)
+        )
         ufilter!(i -> DM_d_ig[i] > 0.0, I_g)
     end
 
@@ -255,35 +356,31 @@ function perform_firms_market!(
         while !isempty(I_g) && !iszero(F_g_active)
 
             fshuffle!(I_g)
-            for i in I_g
-                e = rand(F_g_active)
-                f = F_g_[e]
-
-                if S_fg_[f] > DM_d_ig_[i]
-                    S_fg[f] -= DM_d_ig_[i]
-                    S_fg_[f] -= DM_d_ig_[i]
-                    DM_d_ig_[i] = 0.0
-                else
-                    DM_d_ig_[i] -= S_fg_[f]
-                    S_fg[f] -= S_fg_[f]
-                    S_fg_[f] = 0.0
-                    F_g_active[e] = 0.0
-                    iszero(F_g_active) && break
-                end
-            end
+            _firms_market_spare_exchange!(
+                _buf(DM_d_ig_), _buf(S_fg), _buf(S_fg_), _buf(F_g_), _buf(I_g),
+                F_g_active, length(I_g)
+            )
             ufilter!(i -> DM_d_ig_[i] > 0.0, I_g)
         end
     end
 
-    a = @~ @view(a_sg[g, firms.G_i]) .* firms.DM_d_i .- pos.(DM_d_ig .- b_CF_g[g] .* firms.I_d_i)
-    b = @~ pos.(b_CF_g[g] .* firms.I_d_i .- DM_d_ig)
-    c = @~ @view(a_sg[g, firms.G_i]) .* firms.DM_d_i .+ b_CF_g[g] .* firms.I_d_i .- DM_d_ig
-
-    @~ DM_i_g[:, g] .= a
-    @~ I_i_g[:, g] .= b
-
-    @~ P_bar_i_g[:, g] .= DM_nominal_ig .* a ./ zero_to_one.(c)
-    @~ P_CF_i_g[:, g] .= DM_nominal_ig .* b ./ zero_to_one.(c)
+    b_CF_gg = b_CF_g[g]
+    G_i = firms.G_i
+    DM_d_i = firms.DM_d_i
+    I_d_i = firms.I_d_i
+    @inbounds for i in eachindex(DM_d_ig)
+        ad = a_sg[g, G_i[i]] * DM_d_i[i]
+        bi = b_CF_gg * I_d_i[i]
+        rem = DM_d_ig[i]
+        ai = ad - pos(rem - bi)
+        b_val = pos(bi - rem)
+        ci = zero_to_one(ad + bi - rem)
+        nom = DM_nominal_ig[i]
+        DM_i_g[i, g] = ai
+        I_i_g[i, g] = b_val
+        P_bar_i_g[i, g] = nom * ai / ci
+        P_CF_i_g[i, g] = nom * b_val / ci
+    end
 
     return
 end
@@ -291,7 +388,7 @@ end
 """
 Perform the retail market exchange process
 """
-function perform_retail_market!(
+@noinline function perform_retail_market!(
         g, agg, gov, rotw, I, H, L, J, C_d_h, I_d_h, b_HH_g, b_CFH_g,
         c_E_g, c_G_g, Q_d_i_g, Q_d_m_g, C_h, I_h, C_j_g, C_l_g, P_bar_h_g,
         P_bar_CF_h_g, P_j_g, P_l_g, S_fg, S_fg_, F_g, P_f, S_f, G_f,
@@ -317,22 +414,10 @@ function perform_retail_market!(
     while !isempty(H_g) && !iszero(F_g_active)
 
         fshuffle!(H_g)
-        for h in H_g
-            e = rand(F_g_active)
-            f = F_g[e]
-
-            if S_fg[f] > C_d_hg[h] / P_f[f]
-                S_fg[f] -= C_d_hg[h] / P_f[f]
-                C_real_hg[h] += C_d_hg[h] / P_f[f]
-                C_d_hg[h] = 0.0
-            else
-                C_d_hg[h] -= S_fg[f] * P_f[f]
-                C_real_hg[h] += S_fg[f]
-                S_fg[f] = 0.0
-                F_g_active[e] = 0.0
-                iszero(F_g_active) && break
-            end
-        end
+        _retail_market_exchange!(
+            _buf(C_d_hg), _buf(C_real_hg), _buf(S_fg), _buf(P_f), _buf(F_g), _buf(H_g),
+            F_g_active, length(H_g)
+        )
         ufilter!(h -> C_d_hg[h] > 0.0, H_g)
     end
 
@@ -347,57 +432,84 @@ function perform_retail_market!(
         while !isempty(H_g) && !iszero(F_g_active)
 
             fshuffle!(H_g)
-            for h in H_g
-                e = rand(F_g_active)
-                f = F_g_[e]
-
-                if S_fg_[f] > C_d_hg_[h] / P_f[f]
-                    S_fg[f] -= C_d_hg_[h] / P_f[f]
-                    S_fg_[f] -= C_d_hg_[h] / P_f[f]
-                    C_d_hg_[h] = 0.0
-                else
-                    C_d_hg_[h] -= S_fg_[f] * P_f[f]
-                    S_fg[f] -= S_fg_[f]
-                    S_fg_[f] = 0.0
-                    F_g_active[e] = 0.0
-                    iszero(F_g_active) && break
-                end
-            end
+            _retail_market_spare_exchange!(
+                _buf(C_d_hg_), _buf(S_fg), _buf(S_fg_), _buf(P_f), _buf(F_g_), _buf(H_g),
+                F_g_active, length(H_g)
+            )
             ufilter!(h -> C_d_hg_[h] > 0.0, H_g)
         end
     end
 
-    a = @view(C_real_hg[1:H])
-    b = @~ C_d_h .* b_HH_g[g] .- pos.(@view(C_d_hg[1:H]) .- b_CFH_g[g] .* I_d_h)
-    c = @~ C_d_h .* b_HH_g[g] .+ b_CFH_g[g] .* I_d_h .- @view(C_d_hg[1:H])
-    d = @~ pos.(b_CFH_g[g] .* I_d_h .- @view(C_d_hg[1:H]))
+    @inbounds for i in 1:I
+        Q_d_i_g[i, g] = S_f[i] - S_fg[i]
+    end
+    n_m = length(S_f) - I
+    @inbounds for m_idx in 1:n_m
+        Q_d_m_g[m_idx, g] = S_f[I + m_idx] - S_fg[I + m_idx]
+    end
 
-    @~ Q_d_i_g[:, g] .= @view(S_f[1:I]) .- @view(S_fg[1:I])
-    @~ Q_d_m_g[:, g] .= @view(S_f[(I + 1):end]) .- @view(S_fg[(I + 1):end])
+    c_G_gg = c_G_g[g]
+    c_E_gg = c_E_g[g]
+    sum_Cj = zero(typeFloat)
+    sum_Pj = zero(typeFloat)
+    @inbounds for j in 1:J
+        sum_Cj += c_G_gg * gov.C_d_j[j] - C_d_hg[H + L + j]
+        sum_Pj += C_real_hg[H + L + j]
+    end
+    C_j_g[g] = sum_Cj
+    P_j_g[g] = sum_Pj
 
-    C_j_g[g] = sum(@~ c_G_g[g] .* gov.C_d_j) - sum(@view(C_d_hg[(H + L + 1):(H + L + J)]))
-    C_l_g[g] = sum(@~ c_E_g[g] .* rotw.C_d_l) - sum(@view(C_d_hg[(H + 1):(H + L)]))
+    sum_Cl = zero(typeFloat)
+    sum_Pl = zero(typeFloat)
+    @inbounds for l in 1:L
+        sum_Cl += c_E_gg * rotw.C_d_l[l] - C_d_hg[H + l]
+        sum_Pl += C_real_hg[H + l]
+    end
+    C_l_g[g] = sum_Cl
+    P_l_g[g] = sum_Pl
 
-    P_bar_h_g[g] = sum(a) * sum(b) / zero_to_one(sum(c))
-    P_bar_CF_h_g[g] = sum(a) * sum(d) / zero_to_one(sum(c))
+    b_HH_gg = b_HH_g[g]
+    b_CFH_gg = b_CFH_g[g]
+    sum_a, sum_b, sum_c, sum_d = update_non_sector_vars!(
+        C_h, I_h, C_real_hg, C_d_hg, C_d_h, I_d_h, b_HH_gg, b_CFH_gg, H, RETAIL_LOCK, parallel
+    )
 
-    P_j_g[g] = sum(@view(C_real_hg[(H + L + 1):(H + L + J)]))
-    P_l_g[g] = sum(@view(C_real_hg[(H + 1):(H + L)]))
+    denom_c = zero_to_one(sum_c)
+    P_bar_h_g[g] = sum_a * sum_b / denom_c
+    P_bar_CF_h_g[g] = sum_a * sum_d / denom_c
 
-    update_non_sector_vars!(C_h, I_h, b, d, RETAIL_LOCK, Val{parallel}())
     return
 end
 
-function update_non_sector_vars!(C_h, I_h, b, d, RETAIL_LOCK, ::Val{true})
-    return @lock RETAIL_LOCK begin
-        @~ C_h .+= b
-        @~ I_h .+= d
-    end
+function update_non_sector_vars!(
+        C_h, I_h, C_real_hg, C_d_hg, C_d_h, I_d_h, b_HH_gg, b_CFH_gg, H, RETAIL_LOCK, ::Val{true}
+    )
+    return @lock RETAIL_LOCK update_non_sector_vars!(
+        C_h, I_h, C_real_hg, C_d_hg, C_d_h, I_d_h, b_HH_gg, b_CFH_gg, H, nothing, Val(false)
+    )
 end
 
-function update_non_sector_vars!(C_h, I_h, b, d, RETAIL_LOCK, ::Val{false})
-    @~ C_h .+= b
-    return @~ I_h .+= d
+function update_non_sector_vars!(
+        C_h, I_h, C_real_hg, C_d_hg, C_d_h, I_d_h, b_HH_gg, b_CFH_gg, H, RETAIL_LOCK, ::Val{false}
+    )
+    sum_a = zero(typeFloat)
+    sum_b = zero(typeFloat)
+    sum_c = zero(typeFloat)
+    sum_d = zero(typeFloat)
+    @inbounds for h in 1:H
+        cd = C_d_h[h] * b_HH_gg
+        id = b_CFH_gg * I_d_h[h]
+        rem = C_d_hg[h]
+        bh = cd - pos(rem - id)
+        dh = pos(id - rem)
+        sum_a += C_real_hg[h]
+        sum_b += bh
+        sum_c += cd + id - rem
+        sum_d += dh
+        C_h[h] += bh
+        I_h[h] += dh
+    end
+    return sum_a, sum_b, sum_c, sum_d
 end
 
 function compute_price_size_weights(P_f, S_f, F_g)

@@ -13,13 +13,8 @@ function estimate(ydata::Union{Matrix, Vector})
     alpha = var.By[1]
     beta = var.Bx[1]
     cov_var_u = cov(var.u)
-    # special case for Autodiff, TODO: adapt the general case
-    if size(cov_var_u) == (1, 1)
-        sigma = sqrt(max(0.0, cov_var_u[1]))
-        epsilon = sigma > 0 ? rand(Normal(0, sigma)) : 0.0
-    else
-        epsilon = rand(Normal(0, sqrt(cov_var_u)[1, 1]))
-    end
+    sigma = sqrt(max(zero(eltype(cov_var_u)), cov_var_u[1, 1]))
+    epsilon = sigma > 0 ? rand(Normal(zero(sigma), sigma)) : zero(sigma)
     return alpha, beta, epsilon
 end
 

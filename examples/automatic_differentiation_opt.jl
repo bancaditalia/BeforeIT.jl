@@ -1,5 +1,5 @@
 # Maximise GDP growth over a few quarters with respect to 17 policy and behavioural
-# parameters by stochastic gradient ascent, with the gradient computed by Mooncake (reverse
+# parameters by stochastic gradient ascent, with the gradient computed by Enzyme (reverse
 # mode) or by central finite differences, and plot the GDP reached along each optimisation.
 #
 # Each epoch computes the gradient on a new random seed, so the optimisation targets the
@@ -7,7 +7,7 @@
 # evaluation of the objective uses the same seed (common random numbers). The parameters
 # reached at each epoch are scored on held-out seeds that no gradient uses.
 #
-# Over one quarter, Float64 finite differences with a small enough step match the Mooncake
+# Over one quarter, Float64 finite differences with a small enough step match the Enzyme
 # gradient. Over four quarters no Float64 step does (see `FD_STEPS`): this is the horizon used
 # here. Each precision runs with the two textbook steps, eps^(1/3) and eps^(1/2), so that the
 # step is not tuned to the problem.
@@ -19,10 +19,9 @@
 #   julia --project=<env> examples/automatic_differentiation_opt.jl --run
 #   julia --project=<env> examples/automatic_differentiation_opt.jl --run float64
 #
-# The optimisations are `auto` (Mooncake gradient, Float64), `float64` and `float128` (central
-# finite differences in that precision). BeforeIT fixes its floating-point type when it is
-# loaded, so each precision runs in its own Julia process. The saved results were obtained
-# on Austria 2010Q1 with BeforeIT 0.6.0, Mooncake 0.5.63 and Julia 1.13.1.
+# The optimisations are `auto` (Enzyme reverse-mode gradient, Float64), `float64` and
+# `float128` (central finite differences in that precision). BeforeIT fixes its floating-point
+# type when it is loaded, so each precision runs in its own Julia process.
 
 using CSV
 using DataFrames
@@ -79,7 +78,9 @@ if WORKER_OPTIMISATIONS !== nothing
     using Preferences
     set_preferences!("BeforeIT", "typeFloat" => FLOAT_TYPE_NAME; force = true)
     import BeforeIT as Bit
-    import Mooncake
+    if "auto" in WORKER_OPTIMISATIONS
+        import Enzyme
+    end
 
     const FloatType = Bit.typeFloat
 
@@ -111,7 +112,7 @@ if WORKER_OPTIMISATIONS !== nothing
     # derivative. Every quarter adds discrete outcomes, and from the second quarter on the
     # re-estimated expectations amplify rounding errors, so the usable steps shrink from both
     # sides as the horizon grows. At the initial parameters:
-    # - over one quarter, Float64 finite differences match the Mooncake gradient for steps
+    # - over one quarter, Float64 finite differences match the Enzyme gradient for steps
     #   from 1e-6 to 1e-11;
     # - over four quarters, jumps fall inside every Float64 step down to about 1e-10 and
     #   rounding errors dominate below about 3e-11, so no Float64 step works;
@@ -133,8 +134,7 @@ if WORKER_OPTIMISATIONS !== nothing
 
     # Reward GDP growth over `HORIZON` quarters, while keeping the initial GDP close to that
     # of the original parameters.
-    function step_and_reduce(model_arr, gdpinit0, start_model)
-        m = Bit.array_to_model(model_arr, start_model)
+    function step_and_reduce(m::Bit.AbstractModel, gdpinit0)
         gdpinit = gdp(m)
         Bit.step!(m, HORIZON)
         return (gdp(m) - gdpinit) / gdpinit - ((gdpinit - gdpinit0) / gdpinit0)^2
@@ -143,63 +143,73 @@ if WORKER_OPTIMISATIONS !== nothing
     Random.seed!(SEED)
     const model = Bit.Model(Bit.AUSTRIA2010Q1.parameters, Bit.AUSTRIA2010Q1.initial_conditions)
     const gdpinit0 = gdp(model)
-    const model_arr = Bit.model_to_array(model)
+    const initial_theta = FloatType[getfield(model.prop, p) for p in PARAMETERS]
 
-    objective(model_arr) = step_and_reduce(model_arr, gdpinit0, model)
-
-    # Position of each optimised parameter in the model array: the only entry that changes
-    # when the parameter does.
-    const indices = map(collect(PARAMETERS)) do parameter
+    function model_with_parameters(theta)
         m = deepcopy(model)
-        setfield!(m.prop, parameter, getfield(m.prop, parameter) + 1)
-        return only(findall(Bit.model_to_array(m) .!= model_arr))
+        for (parameter, value) in zip(PARAMETERS, theta)
+            setfield!(m.prop, parameter, FloatType(value))
+        end
+        return m
     end
 
     # GDP after `HORIZON` quarters with the given seed, and its percentage growth from the
     # initial state on each held-out seed. The initial GDP counts no taxes on consumption,
     # investment, government purchases or exports, whose flows are zero before the first
     # quarter, so the growth includes those taxes appearing.
-    function final_gdp(model_arr, seed)
+    function final_gdp(theta, seed)
         Random.seed!(seed)
-        m = Bit.array_to_model(model_arr, model)
+        m = model_with_parameters(theta)
         Bit.step!(m, HORIZON)
         return gdp(m)
     end
-    function eval_growths(x)
-        initial_gdp = gdp(Bit.array_to_model(x, model))
-        return 100 .* ([final_gdp(x, seed) for seed in EVAL_SEEDS] ./ initial_gdp .- 1)
+    function eval_growths(theta)
+        initial_gdp = gdp(model_with_parameters(theta))
+        return 100 .* ([final_gdp(theta, seed) for seed in EVAL_SEEDS] ./ initial_gdp .- 1)
     end
 
     # Gradient of the objective with respect to the optimised parameters on the given seed.
+    # Enzyme differentiates `step_and_reduce` directly on the mutable `Model` struct, so the
+    # 17 parameter derivatives are read straight from `dm.prop` without flattening the model.
+    function _enzyme_grad!(m, dm)
+        Enzyme.autodiff(
+            Enzyme.ReverseWithPrimal, step_and_reduce, Enzyme.Active,
+            Enzyme.Duplicated(m, dm), Enzyme.Const(gdpinit0)
+        )
+        return FloatType[getfield(dm.prop, p) for p in PARAMETERS]
+    end
     function automatic_gradient()
-        println("automatic: building the Mooncake gradient (compiles the rule through step!, takes several minutes)")
+        println("automatic: compiling the Enzyme reverse-mode gradient through step! (takes several minutes)")
         flush(stdout)
-        # Building the cache runs the objective once, which consumes random numbers.
-        t = @elapsed cache = Mooncake.prepare_gradient_cache(objective, model_arr)
-        println("automatic: Mooncake gradient ready after $(minutes(t))")
-        return function (x, seed)
+        dm = Enzyme.make_zero(model)
+        m_warmup = deepcopy(model)
+        Random.seed!(SEED)
+        t = @elapsed Base.invokelatest(_enzyme_grad!, m_warmup, dm)
+        println("automatic: Enzyme gradient ready after $(minutes(t))")
+        return function (theta, seed)
+            m = model_with_parameters(theta)
+            Enzyme.make_zero!(dm)
             Random.seed!(seed)
-            _, (_, g) = Mooncake.value_and_gradient!!(cache, objective, x)
-            return g[indices]
+            return _enzyme_grad!(m, dm)
         end
     end
 
-    function numerical_gradient(x, seed, step)
-        x = copy(x)
-        g = Vector{FloatType}(undef, length(indices))
-        for (j, i) in enumerate(indices)
-            v = x[i]
+    function numerical_gradient(theta, seed, step)
+        theta = copy(theta)
+        g = Vector{FloatType}(undef, length(theta))
+        for j in eachindex(theta)
+            v = theta[j]
             h = FloatType(step) * max(abs(v), FloatType(1.0e-4))
 
-            x[i] = v + h
+            theta[j] = v + h
             Random.seed!(seed)
-            f_plus = objective(x)
+            f_plus = step_and_reduce(model_with_parameters(theta), gdpinit0)
 
-            x[i] = v - h
+            theta[j] = v - h
             Random.seed!(seed)
-            f_minus = objective(x)
+            f_minus = step_and_reduce(model_with_parameters(theta), gdpinit0)
 
-            x[i] = v
+            theta[j] = v
             g[j] = (f_plus - f_minus) / (2 * h)
         end
         return g
@@ -207,9 +217,9 @@ if WORKER_OPTIMISATIONS !== nothing
 
     # Stochastic gradient ascent from the original parameters, scoring the parameters of each
     # epoch on the held-out seeds. `step` is the finite-difference step, `missing` for the
-    # Mooncake gradient.
+    # Enzyme gradient.
     function optimise(method, step, gradient)
-        x = copy(model_arr)
+        theta = copy(initial_theta)
         results = DataFrame(
             method = String[], float_type = String[], horizon = Int[],
             step = Union{Float64, Missing}[], epoch = Int[],
@@ -220,7 +230,7 @@ if WORKER_OPTIMISATIONS !== nothing
         flush(stdout)
         start = time()
         for epoch in 1:EPOCHS
-            growths = eval_growths(x)
+            growths = eval_growths(theta)
             push!(results, (method, FLOAT_TYPE_NAME, HORIZON, step, epoch, mean(growths), std(growths)))
 
             # A GDP that is not finite gives a gradient that is not finite either, and the
@@ -228,8 +238,8 @@ if WORKER_OPTIMISATIONS !== nothing
             finite = all(isfinite, growths)
             if epoch < EPOCHS && finite
                 # Keep the parameters, all rates and shares, within their bounds.
-                g = gradient(x, training_seed(epoch))
-                x[indices] .= clamp.(x[indices] .+ LEARNING_RATE .* g, LOWER_BOUNDS, 1)
+                g = gradient(theta, training_seed(epoch))
+                theta .= clamp.(theta .+ LEARNING_RATE .* g, LOWER_BOUNDS, 1)
             end
 
             elapsed = time() - start
