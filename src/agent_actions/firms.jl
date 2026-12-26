@@ -216,18 +216,14 @@ function firms_profits(model::AbstractModel)
     P_bar_HH, tau_SIF, r_bar = model.agg.P_bar_HH, model.prop.tau_SIF, model.cb.r_bar
     r = [model.banks.r[firms.B_i[i]] for i in eachfirm(model)]
 
-    in_sales = firms.P_i .* firms.Q_i .+ firms.P_i .* firms.DS_i
-    in_deposits = r_bar .* pos(firms.D_i)
-    out_wages = (1.0 + tau_SIF) .* firms.w_i .* firms.N_i .* P_bar_HH
-    out_expenses = 1.0 ./ firms.beta_i .* firms.P_bar_i .* firms.Y_i
-    out_depreciation = firms.delta_i ./ firms.kappa_i .* firms.P_CF_i .* firms.Y_i
-    out_taxes_prods = firms.tau_Y_i .* firms.P_i .* firms.Y_i
-    out_taxes_capital = firms.tau_K_i .* firms.P_i .* firms.Y_i
-    out_loans = r .* (firms.L_i .+ pos(-firms.D_i))
-
-    Pi_i =
-        in_sales + in_deposits - out_wages - out_expenses - out_depreciation - out_taxes_prods - out_taxes_capital -
-        out_loans
+    Pi_i = @. firms.P_i * firms.Q_i + firms.P_i * firms.DS_i +
+        r_bar * pos(firms.D_i) -
+        (1.0 + tau_SIF) * firms.w_i * firms.N_i * P_bar_HH -
+        1.0 / firms.beta_i * firms.P_bar_i * firms.Y_i -
+        firms.delta_i / firms.kappa_i * firms.P_CF_i * firms.Y_i -
+        firms.tau_Y_i * firms.P_i * firms.Y_i -
+        firms.tau_K_i * firms.P_i * firms.Y_i -
+        r * (firms.L_i + pos(-firms.D_i))
 
     return Pi_i
 end

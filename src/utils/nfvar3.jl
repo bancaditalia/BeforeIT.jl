@@ -11,6 +11,8 @@ This algorithm goes for accuracy without worrying about memory requirements. (si
 The program assumes that the first lags rows of ydata and xdata are real data, not dummies. Dummy observations should go at the end, if any. If pre-sample x's are not available, repeating the initial xdata(lags+1,:) row or copying xdata(lags+1:2*lags,:) into xdata(1:lags,:) are reasonable substitutes. These values are used in forming the persistence priors.
 - `var.snglty`: 0 usually. If the rhs variable matrix is less than full column rank, this is the amount by which it falls short. Coefficients and residuals are computed with a form of generalized inverse in this case.
 """
+_svd(X) = svd(X)
+
 function rfvar3(ydata::Matrix, lags::Union{Int, Int64}, xdata::Matrix)
     T, nvar = size(ydata)
     nox = isempty(xdata)
@@ -30,11 +32,11 @@ function rfvar3(ydata::Matrix, lags::Union{Int, Int64}, xdata::Matrix)
 
     X = [reshape(X, Tsmpl, nvar * lags) xdata[smpl, :]]
     y = ydata[smpl, :]
-    # A pure Julia implementation for AutoDiff, TODO: work out the full mxn version
-    if size(X)[2] == 2
+    # Analytical SVD for m x 2 matrices (fast and supports Float128); general m x n uses LAPACK svd
+    if size(X, 2) == 2
         vl, di, vr = svd_mx2(X)
     else
-        vl, di, vr = svd(X)
+        vl, di, vr = _svd(X)
     end
     dfx = sum(di .> 100 * eps())
     snglty = size(X, 2) - dfx
@@ -51,7 +53,7 @@ function rfvar3(ydata::Matrix, lags::Union{Int, Int64}, xdata::Matrix)
     By = reshape(By, nvar, lags, nvar) # variables, lags, equations
     By = permutedims(By, [3, 1, 2]) # equations, variables, lags to match impulsdt.m
     if nox
-        Bx = []
+        Bx = Matrix{eltype(B)}(undef, nvar, 0)
     else
         Bx = copy(B[nvar * lags .+ (1:size(xdata, 2)), :]')
     end
